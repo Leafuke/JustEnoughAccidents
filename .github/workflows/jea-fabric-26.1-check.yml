@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "Fabric/Fabric-26.1/**"
+      - "shared/**"
       - ".github/workflows/jea-fabric-26.1-check.yml"
   pull_request:
     paths:
       - "Fabric/Fabric-26.1/**"
+      - "shared/**"
       - ".github/workflows/jea-fabric-26.1-check.yml"
 
 permissions:

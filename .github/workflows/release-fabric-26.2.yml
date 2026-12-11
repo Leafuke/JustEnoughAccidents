@@ -102,7 +102,9 @@ jobs:
             echo "::error::Could not resolve MineBackup dependency versions"
             exit 1
           fi
-          if [ "$(printf '%s\n' "$min_version" "$source_version" | sort -V | head -n 1)" != "$min_version" ]; then
+          source_release="${source_version%%+*}"
+          if [[ "$source_release" == "$min_version"-* ]] ||
+             [ "$(printf '%s\n' "$min_version" "$source_release" | sort -V | head -n 1)" != "$min_version" ]; then
             echo "::error::MineBackup source version $source_version is lower than required $min_version"
             exit 1
           fi
@@ -174,16 +176,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          release_flags=()
+          if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
+            release_flags+=(--prerelease)
+          fi
+
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_NAME" \
-              --target "$GITHUB_SHA"
+              --target "$GITHUB_SHA" "${release_flags[@]}"
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_NAME" \
               --target "$GITHUB_SHA" \
+              "${release_flags[@]}" \
               --generate-notes
           fi
           gh release upload "$RELEASE_TAG" release-assets/*.jar \

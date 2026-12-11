@@ -11,6 +11,7 @@
   "just_enough_accidents.incident.pet_danger": "宠物濒危",
   "just_enough_accidents.message.accepted": "[JEA] 检测到%s，正在创建事故现场快照……",
   "just_enough_accidents.message.created": "[JEA] 已为%s创建事故现场快照，用时 %s 毫秒。",
+  "just_enough_accidents.message.copied": "[JEA] 已为%s更新文件夹副本，未生成可还原的事故现场归档。",
   "just_enough_accidents.message.no_changes": "[JEA] MineBackup 判定%s没有新变化，未创建新归档（用时 %s 毫秒）。",
   "just_enough_accidents.message.cancelled": "[JEA] %s的快照已取消：%s",
   "just_enough_accidents.message.rejected": "[JEA] %s的快照请求被拒绝：%s",

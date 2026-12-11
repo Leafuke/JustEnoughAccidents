@@ -10,9 +10,11 @@ import com.leafuke.jea.incident.IncidentSignal;
 import com.leafuke.jea.incident.IncidentType;
 import com.leafuke.jea.incident.PlayerDangerScanner;
 import com.leafuke.jea.incident.ScoreboardTrigger;
+import com.leafuke.jea.incident.evidence.IncidentEvidence;
 import com.leafuke.minebackup.api.v2.MineBackupApi;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelResource;
 
 public final class JeaSession implements AutoCloseable {
     private final MinecraftServer server;
@@ -21,19 +23,23 @@ public final class JeaSession implements AutoCloseable {
     private final ScoreboardTrigger scoreboardTrigger;
     private final SafeAnchorCoordinator safeAnchorCoordinator;
     private final IncidentCoordinator coordinator;
+    private final IncidentEvidence evidence;
+    private boolean closed;
 
     public JeaSession(MinecraftServer server, JeaConfig config) {
         this.server = server;
         this.config = config;
         this.scanner = new PlayerDangerScanner(config.detectors);
+        this.evidence = new IncidentEvidence(server);
         this.scoreboardTrigger = new ScoreboardTrigger();
-        this.safeAnchorCoordinator = new SafeAnchorCoordinator(config.safeAnchor, config.backup, server);
+        this.safeAnchorCoordinator = new SafeAnchorCoordinator(
+                config.safeAnchor, config.backup, server, server.getWorldPath(LevelResource.ROOT));
         this.coordinator = new IncidentCoordinator(
                 server,
-                new CreateNowBackupStrategy(config.backup),
+                evidence.recording(new CreateNowBackupStrategy(config.backup), scanner::isStillActive),
                 new IncidentNotifier(server, safeAnchorCoordinator),
                 config.cooldownSeconds,
-                safeAnchorCoordinator::maintenanceInFlight);
+                safeAnchorCoordinator::writeState);
     }
 
     public void start() {
@@ -58,9 +64,10 @@ public final class JeaSession implements AutoCloseable {
         if (config.scoreboard.enabled && scoreboardTrigger.consume(server)) {
             signal(IncidentSignal.global(IncidentType.SCOREBOARD));
         }
-        var scanState = scanner.scan(server, this::signal);
+        var scanState = scanner.scan(server, this::signal, evidence::sampled);
         coordinator.flush();
         safeAnchorCoordinator.tick(scanState, coordinator.hasPending(), coordinator.isInFlight());
+        evidence.tick();
     }
 
     public void signalTotem(ServerPlayer player) {
@@ -71,11 +78,30 @@ public final class JeaSession implements AutoCloseable {
 
     private void signal(IncidentSignal signal) {
         safeAnchorCoordinator.onIncidentSignal();
-        coordinator.signal(signal);
+        if (!evidence.suppress(signal)) {
+            coordinator.signal(signal);
+        }
+    }
+
+    SafeAnchorCoordinator safeAnchorCoordinator() {
+        return safeAnchorCoordinator;
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    void afterStop() {
+        evidence.afterStop();
     }
 
     @Override
     public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        evidence.close();
         scanner.clear();
         coordinator.close();
         safeAnchorCoordinator.close();

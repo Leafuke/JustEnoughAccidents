@@ -70,6 +70,8 @@ public final class IncidentNotifier implements IncidentFeedback {
                         elapsedMillis).withStyle(ChatFormatting.GREEN));
                 result.backupId().ifPresent(this::sendRestoreButtonToOwner);
             }
+            case COPIED -> send(batch, true, Component.translatable(
+                    "just_enough_accidents.message.copied", reasons(batch)).withStyle(ChatFormatting.YELLOW));
             case NO_CHANGES -> send(batch, false, Component.translatable(
                     "just_enough_accidents.message.no_changes",
                     reasons(batch),

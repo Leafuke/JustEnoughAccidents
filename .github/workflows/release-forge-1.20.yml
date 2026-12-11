@@ -105,14 +105,28 @@ jobs:
             echo "::error::MineBackup source mod_version not found in $minebackup_source"
             exit 1
           fi
-          if [ "$(printf '%s\n' "$min_version" "$source_version" | sort -V | head -n 1)" != "$min_version" ]; then
+          source_release="${source_version%%+*}"
+          if [[ "$source_release" == "$min_version"-* ]] ||
+             [ "$(printf '%s\n' "$min_version" "$source_release" | sort -V | head -n 1)" != "$min_version" ]; then
             echo "::error::MineBackup main source version $source_version is lower than addon minimum $min_version"
             exit 1
           fi
 
           metadata="$(unzip -p "$jar_file" "$METADATA_PATH")"
-          if ! grep -Fq "versionRange=\"[$min_version,)\"" <<< "$metadata"; then
-            echo "::error::MineBackup version range [$min_version,) is missing from $METADATA_PATH"
+          actual_dependency="$(python3 -c '
+          import sys
+          import tomllib
+
+          metadata = tomllib.load(sys.stdin.buffer)
+          mod_id = metadata["mods"][0]["modId"]
+          for dependency in metadata["dependencies"][mod_id]:
+              if dependency["modId"] == "minebackup" and (
+                  dependency.get("mandatory") is True or dependency.get("type") == "required"
+              ):
+                  print(dependency["versionRange"])
+          ' <<< "$metadata")"
+          if [ "$actual_dependency" != "[$min_version,)" ]; then
+            echo "::error::Expected required MineBackup dependency [$min_version,) in $METADATA_PATH, found $actual_dependency"
             exit 1
           fi
 
@@ -207,6 +221,11 @@ jobs:
         run: |
           set -euo pipefail
 
+          release_flags=()
+          if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
+            release_flags+=(--prerelease)
+          fi
+
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists. Uploading additional assets."
             gh release upload "$RELEASE_TAG" release-assets/*.jar \
@@ -217,6 +236,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_NAME" \
               --target "$GITHUB_SHA" \
+              "${release_flags[@]}" \
               --notes "**Forge 1.20 Hotfix Release**" \
               release-assets/*.jar
           fi

@@ -1,0 +1,22 @@
+pluginManagement {
+	repositories {
+		maven {
+			name = 'Fabric'
+			url = 'https://maven.fabricmc.net/'
+		}
+		mavenCentral()
+		gradlePluginPortal()
+	}
+}
+
+rootProject.name = 'just-enough-accidents-fabric-26.4'
+
+def mineBackupDir = providers.gradleProperty('minebackupDir')
+        .getOrElse('../../../Fabric/Fabric-26.4')
+
+includeBuild(mineBackupDir) {
+    name = 'minebackup-fabric-26.4'
+    dependencySubstitution {
+        substitute module('com.leafuke.minebackup:minebackup') using project(':')
+    }
+}

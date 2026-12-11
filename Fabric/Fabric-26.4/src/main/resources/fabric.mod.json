@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "just_enough_accidents",
+  "version": "${version}",
+  "name": "Just Enough Accidents",
+  "description": "Creates MineBackup accident-site snapshots and safe anchors when a world enters a dangerous state.",
+  "authors": [
+    "Leafuke"
+  ],
+  "contact": {
+    "homepage": "https://folderrewind.top/",
+    "sources": "https://github.com/Leafuke/JustEnoughAccidents"
+  },
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.leafuke.jea.JustEnoughAccidents"
+    ]
+  },
+  "mixins": [
+    "just_enough_accidents.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": ">=${fabric_api_version}",
+    "minebackup": ">=${minebackup_version}"
+  }
+}

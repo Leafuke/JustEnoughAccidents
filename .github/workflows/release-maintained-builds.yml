@@ -29,6 +29,7 @@ jobs:
           files=(
             "JustEnoughAccidents/Fabric/Fabric-26.1/gradle.properties"
             "JustEnoughAccidents/Fabric/Fabric-26.2/gradle.properties"
+            "JustEnoughAccidents/Fabric/Fabric-26.4/gradle.properties"
             "JustEnoughAccidents/NeoForge/NeoForge-1.21/gradle.properties"
             "JustEnoughAccidents/Forge/Forge-1.20/gradle.properties"
           )
@@ -70,7 +71,7 @@ jobs:
         include:
           - id: fabric-26.1
             loader: fabric
-            minecraft: 26.1
+            minecraft: '26.1'
             java: '25'
             project_dir: Fabric/Fabric-26.1
             minebackup_dir: Fabric/Fabric-26.1
@@ -80,7 +81,7 @@ jobs:
             artifact_prefix: just-enough-accidents
           - id: fabric-26.2
             loader: fabric
-            minecraft: 26.2
+            minecraft: '26.2'
             java: '25'
             project_dir: Fabric/Fabric-26.2
             minebackup_dir: Fabric/Fabric-26.2
@@ -88,9 +89,19 @@ jobs:
             main_class: com/leafuke/jea/JustEnoughAccidents.class
             mixin_config: just_enough_accidents.mixins.json
             artifact_prefix: just-enough-accidents
+          - id: fabric-26.4
+            loader: fabric
+            minecraft: '26.4'
+            java: '25'
+            project_dir: Fabric/Fabric-26.4
+            minebackup_dir: Fabric/Fabric-26.4
+            metadata_path: fabric.mod.json
+            main_class: com/leafuke/jea/JustEnoughAccidents.class
+            mixin_config: just_enough_accidents.mixins.json
+            artifact_prefix: just-enough-accidents
           - id: neoforge-1.21
             loader: neoforge
-            minecraft: 1.21
+            minecraft: '1.21'
             java: '21'
             project_dir: NeoForge/NeoForge-1.21
             minebackup_dir: Neoforge/NeoForge-1.21
@@ -100,7 +111,7 @@ jobs:
             artifact_prefix: just-enough-accidents
           - id: forge-1.20
             loader: forge
-            minecraft: 1.20
+            minecraft: '1.20'
             java: '17'
             project_dir: Forge/Forge-1.20
             minebackup_dir: Forge/Forge-1.20
@@ -184,7 +195,9 @@ jobs:
             echo "::error::MineBackup source mod_version not found in $minebackup_source"
             exit 1
           fi
-          if [ "$(printf '%s\n' "$min_version" "$source_version" | sort -V | head -n 1)" != "$min_version" ]; then
+          source_release="${source_version%%+*}"
+          if [[ "$source_release" == "$min_version"-* ]] ||
+             [ "$(printf '%s\n' "$min_version" "$source_release" | sort -V | head -n 1)" != "$min_version" ]; then
             echo "::error::MineBackup main source version $source_version is lower than addon minimum $min_version"
             exit 1
           fi
@@ -203,8 +216,20 @@ jobs:
               ;;
             neoforge|forge)
               metadata="$(unzip -p "$jar_file" "$METADATA_PATH")"
-              if ! grep -Fq "versionRange=\"[$min_version,)\"" <<< "$metadata"; then
-                echo "::error::MineBackup version range [$min_version,) is missing from $METADATA_PATH"
+              actual_dependency="$(python3 -c '
+          import sys
+          import tomllib
+
+          metadata = tomllib.load(sys.stdin.buffer)
+          mod_id = metadata["mods"][0]["modId"]
+          for dependency in metadata["dependencies"][mod_id]:
+              if dependency["modId"] == "minebackup" and (
+                  dependency.get("mandatory") is True or dependency.get("type") == "required"
+              ):
+                  print(dependency["versionRange"])
+              ' <<< "$metadata")"
+              if [ "$actual_dependency" != "[$min_version,)" ]; then
+                echo "::error::Expected required MineBackup dependency [$min_version,) in $METADATA_PATH, found $actual_dependency"
                 exit 1
               fi
               mapfile -t mixins < <(sed -n 's/.*config="\([^"]*\.mixins\.json\)".*/\1/p' <<< "$metadata")
@@ -229,6 +254,11 @@ jobs:
           for mixin in "${mixins[@]}"; do
             if ! unzip -Z1 "$jar_file" | grep -Fx "$mixin" >/dev/null; then
               echo "::error::Mixin configuration $mixin is missing from $jar_file"
+              exit 1
+            fi
+            refmap="$(unzip -p "$jar_file" "$mixin" | jq -r '.refmap // empty')"
+            if [ -n "$refmap" ] && ! unzip -Z1 "$jar_file" | grep -Fx "$refmap" >/dev/null; then
+              echo "::error::Declared refmap $refmap is missing from $jar_file"
               exit 1
             fi
           done
@@ -300,17 +330,23 @@ jobs:
         run: |
           set -euo pipefail
 
+          release_flags=()
+          if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
+            release_flags+=(--prerelease)
+          fi
+
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists. Refreshing assets."
             gh release edit "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_NAME" \
-              --target "$GITHUB_SHA"
+              --target "$GITHUB_SHA" "${release_flags[@]}"
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_NAME" \
               --target "$GITHUB_SHA" \
+              "${release_flags[@]}" \
               --generate-notes
           fi
 

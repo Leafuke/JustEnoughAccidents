@@ -7,6 +7,12 @@ public interface IncidentFeedback {
 
     void suppressedCooldown(IncidentBatch batch, long remainingMillis);
 
+    void anchorWaitExpired(IncidentBatch batch);
+
+    void anchorRecordWaitExpired(IncidentBatch batch);
+
+    void anchorUnconfirmed(IncidentBatch batch);
+
     void submissionFailed(IncidentBatch batch, Throwable throwable);
 
     void accepted(IncidentBatch batch);

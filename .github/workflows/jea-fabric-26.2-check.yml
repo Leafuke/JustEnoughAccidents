@@ -1,13 +1,17 @@
-name: JEA Fabric 26.2 check
+name: JEA Fabric 26.2 and 26.4 check
 
 on:
   push:
     paths:
       - "Fabric/Fabric-26.2/**"
+      - "Fabric/Fabric-26.4/**"
+      - "shared/**"
       - ".github/workflows/jea-fabric-26.2-check.yml"
   pull_request:
     paths:
       - "Fabric/Fabric-26.2/**"
+      - "Fabric/Fabric-26.4/**"
+      - "shared/**"
       - ".github/workflows/jea-fabric-26.2-check.yml"
 
 permissions:
@@ -15,10 +19,12 @@ permissions:
 
 jobs:
   build:
+    name: Fabric ${{ matrix.minecraft }}
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: JustEnoughAccidents/Fabric/Fabric-26.2
+    strategy:
+      fail-fast: false
+      matrix:
+        minecraft: ['26.2', '26.4']
 
     steps:
       - name: Check out JustEnoughAccidents
@@ -46,9 +52,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Make wrapper executable
+        working-directory: JustEnoughAccidents/Fabric/Fabric-${{ matrix.minecraft }}
         run: chmod +x gradlew
 
       - name: Composite clean build
+        working-directory: JustEnoughAccidents/Fabric/Fabric-${{ matrix.minecraft }}
         run: >-
           ./gradlew clean build --warning-mode all
-          -PminebackupDir="${{ github.workspace }}/MineBackup-Mod/Fabric/Fabric-26.2"
+          -PminebackupDir="${{ github.workspace }}/MineBackup-Mod/Fabric/Fabric-${{ matrix.minecraft }}"

@@ -12,7 +12,7 @@ import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 public final class JeaRuntime {
-    private static JeaSession session;
+    private static final JeaSessions sessions = new JeaSessions();
 
     private JeaRuntime() {
     }
@@ -22,15 +22,13 @@ public final class JeaRuntime {
     }
 
     public static void signalTotem(ServerPlayer player) {
-        var current = session;
+        var current = sessions.active(player.level().getServer());
         if (current != null) {
             current.signalTotem(player);
         }
     }
 
     private static void start(MinecraftServer server) {
-        stop(server);
-
         var result = JeaConfigManager.load();
         if (!result.isSuccess()) {
             JustEnoughAccidents.LOGGER.error(
@@ -41,7 +39,7 @@ public final class JeaRuntime {
 
         if (server.isDedicatedServer()) {
             JustEnoughAccidents.LOGGER.warn(
-                    "JEA 0.2.0 does not support dedicated servers; all detection and backup requests are disabled.");
+                    "This JEA build only supports integrated servers; all detection and backup requests are disabled.");
             return;
         }
 
@@ -50,19 +48,11 @@ public final class JeaRuntime {
             return;
         }
 
-        session = new JeaSession(server, result.config());
-        session.start();
-    }
-
-    private static void stop(MinecraftServer server) {
-        if (session != null) {
-            session.close();
-            session = null;
-        }
+        sessions.open(server, result.config());
     }
 
     private static void tick(MinecraftServer server) {
-        var current = session;
+        var current = sessions.active(server);
         if (current != null) {
             current.tick();
         }
@@ -76,12 +66,12 @@ public final class JeaRuntime {
 
         @SubscribeEvent
         public void onServerStopping(ServerStoppingEvent event) {
-            stop(event.getServer());
+            sessions.stopping(event.getServer());
         }
 
         @SubscribeEvent
         public void onServerStopped(ServerStoppedEvent event) {
-            session = null;
+            sessions.stopped(event.getServer());
         }
 
         @SubscribeEvent

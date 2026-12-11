@@ -9,6 +9,7 @@ import com.leafuke.jea.incident.IncidentSignal;
 import com.leafuke.jea.incident.IncidentType;
 import com.leafuke.jea.incident.PlayerDangerScanner;
 import com.leafuke.jea.incident.ScoreboardTrigger;
+import com.leafuke.jea.incident.evidence.IncidentEvidence;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -18,15 +19,18 @@ public final class JeaSession implements AutoCloseable {
     private final PlayerDangerScanner scanner;
     private final ScoreboardTrigger scoreboardTrigger;
     private final IncidentCoordinator coordinator;
+    private final IncidentEvidence evidence;
+    private boolean closed;
 
     public JeaSession(MinecraftServer server, JeaConfig config) {
         this.server = server;
         this.config = config;
         this.scanner = new PlayerDangerScanner(config.detectors);
+        this.evidence = new IncidentEvidence(server);
         this.scoreboardTrigger = new ScoreboardTrigger();
         this.coordinator = new IncidentCoordinator(
                 server,
-                new CreateNowBackupStrategy(config.backup),
+                evidence.recording(new CreateNowBackupStrategy(config.backup), scanner::isStillActive),
                 new IncidentNotifier(server),
                 config.cooldownSeconds);
     }
@@ -44,8 +48,9 @@ public final class JeaSession implements AutoCloseable {
         if (config.scoreboard.enabled && scoreboardTrigger.consume(server)) {
             coordinator.signal(IncidentSignal.global(IncidentType.SCOREBOARD));
         }
-        scanner.scan(server, coordinator::signal);
+        scanner.scan(server, this::signal, evidence::sampled);
         coordinator.flush();
+        evidence.tick();
     }
 
     public void signalTotem(ServerPlayer player) {
@@ -54,8 +59,27 @@ public final class JeaSession implements AutoCloseable {
         }
     }
 
+    private void signal(IncidentSignal signal) {
+        if (!evidence.suppress(signal)) {
+            coordinator.signal(signal);
+        }
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    void afterStop() {
+        evidence.afterStop();
+    }
+
     @Override
     public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        evidence.close();
         scanner.clear();
         coordinator.close();
     }

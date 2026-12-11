@@ -1,12 +1,10 @@
 package com.leafuke.jea.incident;
 
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.leafuke.jea.JustEnoughAccidents;
 import com.leafuke.jea.anchor.SafeAnchorCoordinator;
-import com.leafuke.minebackup.api.v2.BackupEntry;
 import com.leafuke.minebackup.api.v2.BackupId;
 import com.leafuke.minebackup.api.v2.BackupResult;
 import com.leafuke.minebackup.api.v2.MineBackupApi;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -32,6 +30,7 @@ public final class IncidentNotifier implements IncidentFeedback {
         send(batch, false, Component.translatable(
                 "just_enough_accidents.message.suppressed_in_flight",
                 reasons(batch)).withStyle(ChatFormatting.YELLOW));
+        offerSafeAnchor(batch, Optional.empty());
     }
 
     @Override
@@ -41,6 +40,31 @@ public final class IncidentNotifier implements IncidentFeedback {
                 "just_enough_accidents.message.suppressed_cooldown",
                 reasons(batch),
                 seconds).withStyle(ChatFormatting.YELLOW));
+        offerSafeAnchor(batch, Optional.empty());
+    }
+
+    @Override
+    public void anchorWaitExpired(IncidentBatch batch) {
+        send(batch, false, Component.translatable(
+                "just_enough_accidents.message.anchor_wait_expired",
+                reasons(batch)).withStyle(ChatFormatting.YELLOW));
+        offerSafeAnchor(batch, Optional.empty());
+    }
+
+    @Override
+    public void anchorRecordWaitExpired(IncidentBatch batch) {
+        send(batch, false, Component.translatable(
+                "just_enough_accidents.message.anchor_record_wait_expired",
+                reasons(batch)).withStyle(ChatFormatting.YELLOW));
+        offerSafeAnchor(batch, Optional.empty());
+    }
+
+    @Override
+    public void anchorUnconfirmed(IncidentBatch batch) {
+        send(batch, false, Component.translatable(
+                "just_enough_accidents.message.anchor_write_unconfirmed",
+                reasons(batch)).withStyle(ChatFormatting.YELLOW));
+        offerSafeAnchor(batch, Optional.empty());
     }
 
     @Override
@@ -49,6 +73,7 @@ public final class IncidentNotifier implements IncidentFeedback {
                 "just_enough_accidents.message.failed",
                 reasons(batch),
                 safeMessage(throwable)).withStyle(ChatFormatting.RED));
+        offerSafeAnchor(batch, Optional.empty());
     }
 
     @Override
@@ -75,7 +100,7 @@ public final class IncidentNotifier implements IncidentFeedback {
                         "just_enough_accidents.message.created",
                         reasons(batch),
                         elapsedMillis).withStyle(ChatFormatting.GREEN));
-                result.backupId().ifPresent(backupId -> offerRecoveryTargets(batch, backupId));
+                result.backupId().ifPresent(backupId -> offerIncidentRestore(batch, backupId));
             }
             case NO_CHANGES -> send(batch, false, Component.translatable(
                     "just_enough_accidents.message.no_changes",
@@ -93,7 +118,11 @@ public final class IncidentNotifier implements IncidentFeedback {
                     "just_enough_accidents.message.failed",
                     reasons(batch),
                     failureMessage(result)).withStyle(ChatFormatting.RED));
+            case COPIED -> send(batch, true, Component.translatable(
+                    "just_enough_accidents.message.copied",
+                    reasons(batch)).withStyle(ChatFormatting.YELLOW));
         }
+        offerSafeAnchor(batch, result.outcome() == BackupResult.Outcome.CREATED ? result.backupId() : Optional.empty());
     }
 
     private void send(IncidentBatch batch, boolean includeOwner, Component message) {
@@ -124,7 +153,7 @@ public final class IncidentNotifier implements IncidentFeedback {
         return profile == null ? null : server.getPlayerList().getPlayer(profile.id());
     }
 
-    private void offerRecoveryTargets(IncidentBatch batch, BackupId incidentBackupId) {
+    private void offerIncidentRestore(IncidentBatch batch, BackupId incidentBackupId) {
         var clickMode = restoreClickMode();
         if (clickMode == RestoreClickMode.UNAVAILABLE) {
             sendRecoveryMessage(batch, Component.translatable(
@@ -134,49 +163,31 @@ public final class IncidentNotifier implements IncidentFeedback {
                             .orElse("unknown")).withStyle(ChatFormatting.YELLOW));
             return;
         }
-        if (!safeAnchorCoordinator.enabled()) {
-            sendIncidentRestoreButton(batch, incidentBackupId, clickMode);
+        sendRecoveryMessage(batch, restoreButton(
+                incidentBackupId, "just_enough_accidents.action.restore_incident_site", clickMode));
+    }
+
+    private void offerSafeAnchor(IncidentBatch batch, Optional<BackupId> incidentBackupId) {
+        if (!safeAnchorCoordinator.enabled() || restoreClickMode() == RestoreClickMode.UNAVAILABLE
+                || recoveryTargets(batch).isEmpty()) {
             return;
         }
         safeAnchorCoordinator.lookupRecovery(
                 batch.detectedAt(),
-                safeAnchor -> sendRecoveryTargets(batch, incidentBackupId, safeAnchor, clickMode),
-                throwable -> {
-                    JustEnoughAccidents.LOGGER.warn(
-                            "Could not find a pre-incident JEA safe anchor for {}",
-                            batch.comment(), throwable);
-                    sendRecoveryMessage(batch, Component.translatable(
-                            "just_enough_accidents.message.safe_anchor_lookup_failed")
-                            .withStyle(ChatFormatting.YELLOW));
-                    sendIncidentRestoreButton(batch, incidentBackupId, clickMode);
-                });
-    }
-
-    private void sendRecoveryTargets(
-            IncidentBatch batch,
-            BackupId incidentBackupId,
-            Optional<BackupEntry> safeAnchor,
-            RestoreClickMode clickMode) {
-        for (var player : recoveryTargets(batch)) {
-            safeAnchor.ifPresentOrElse(
-                    anchor -> player.sendSystemMessage(restoreButton(
-                            anchor.backupId(), "just_enough_accidents.action.restore_safe_anchor", clickMode)),
-                    () -> player.sendSystemMessage(Component.translatable(
-                            "just_enough_accidents.message.safe_anchor_unavailable")
-                            .withStyle(ChatFormatting.YELLOW)));
-            player.sendSystemMessage(restoreButton(
-                    incidentBackupId, "just_enough_accidents.action.restore_incident_site", clickMode));
-        }
-    }
-
-    private void sendIncidentRestoreButton(
-            IncidentBatch batch,
-            BackupId backupId,
-            RestoreClickMode clickMode) {
-        for (var player : recoveryTargets(batch)) {
-            player.sendSystemMessage(restoreButton(
-                    backupId, "just_enough_accidents.action.restore_incident_site", clickMode));
-        }
+                incidentBackupId,
+                safeAnchor -> {
+                    var clickMode = restoreClickMode();
+                    if (clickMode != RestoreClickMode.UNAVAILABLE) {
+                        sendRecoveryMessage(batch, safeAnchor
+                                .map(anchor -> restoreButton(anchor.backupId(),
+                                        "just_enough_accidents.action.restore_safe_anchor", clickMode))
+                                .orElseGet(() -> Component.translatable(
+                                        "just_enough_accidents.message.safe_anchor_unavailable")
+                                        .withStyle(ChatFormatting.YELLOW)));
+                    }
+                },
+                error -> sendRecoveryMessage(batch, Component.translatable(
+                        "just_enough_accidents.message.safe_anchor_lookup_failed").withStyle(ChatFormatting.YELLOW)));
     }
 
     private void sendRecoveryMessage(IncidentBatch batch, Component message) {

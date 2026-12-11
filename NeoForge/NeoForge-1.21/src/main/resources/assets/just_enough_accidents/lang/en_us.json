@@ -11,6 +11,7 @@
   "just_enough_accidents.incident.pet_danger": "pet in danger",
   "just_enough_accidents.message.accepted": "[JEA] Detected %s. Creating an accident-site snapshot…",
   "just_enough_accidents.message.created": "[JEA] Snapshot for %s was created in %s ms.",
+  "just_enough_accidents.message.copied": "[JEA] Updated the folder copy for %s. No restorable incident snapshot was created.",
   "just_enough_accidents.message.no_changes": "[JEA] MineBackup found no changes for %s after %s ms; no new archive was created.",
   "just_enough_accidents.message.cancelled": "[JEA] Snapshot for %s was cancelled: %s",
   "just_enough_accidents.message.rejected": "[JEA] Snapshot for %s was rejected: %s",

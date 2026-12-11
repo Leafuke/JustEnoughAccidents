@@ -4,19 +4,22 @@ Creates MineBackup accident-site snapshots when a singleplayer or LAN world ente
 
 ## Version Information
 
-- **Minecraft**: 1.21
-- **NeoForge**: 21.0.167
+- **JEA** `0.4.0`
+- **Minecraft** 1.21–1.21.8
+- **NeoForge** 21.0.167 or newer for the matching game version
 - **Java**: 21
-- **MineBackup**: 3.2.0+
+- **MineBackup-Mod** 4.0.0 or newer for the matching NeoForge target
 - **Parchment**: 2024.11.10
 
 ## Build
 
+Use Java 21 and point the composite build at the matching MineBackup-Mod project.
+
 ```bash
-./gradlew build
+./gradlew build -PminebackupDir="/path/to/MineBackup-Mod/Neoforge/NeoForge-1.21"
 ```
 
-## Adaptation Notes
+## Initial Port Notes
 
 This version was adapted from Fabric-26.1 to NeoForge-1.21 with the following changes:
 
@@ -61,16 +64,9 @@ This version was adapted from Fabric-26.1 to NeoForge-1.21 with the following ch
 - `JeaConfigManager.java`: Changed `FabricLoader` to `FMLPaths`
 - `just_enough_accidents.mixins.json`: Changed Java compatibility level from 25 to 21, added refmap
 
-### Files Unchanged
+### Shared code
 
-All other Java files remain compatible:
-- Incident detection and coordination logic
-- Player danger scanner
-- Scoreboard trigger
-- Backup strategy
-- Notification system
-- Configuration data model
-- Mixin implementation
+This target also compiles the Java sources in `../../shared/src/main/java`, including the code that tracks confirmed incident receipts and restores first-scan protection state.
 
 ## License
 

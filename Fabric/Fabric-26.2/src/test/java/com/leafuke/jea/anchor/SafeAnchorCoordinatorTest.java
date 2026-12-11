@@ -1,257 +1,587 @@
 package com.leafuke.jea.anchor;
 
+import com.leafuke.jea.anchor.SafeAnchorCoordinator.Resolution;
+import com.leafuke.jea.anchor.SafeAnchorCoordinator.WriteState;
 import com.leafuke.jea.config.JeaConfig;
 import com.leafuke.jea.incident.DangerScanState;
-import com.leafuke.minebackup.api.v2.BackupCatalogResult;
-import com.leafuke.minebackup.api.v2.BackupEntry;
+import com.leafuke.minebackup.api.v2.BackupDetail;
 import com.leafuke.minebackup.api.v2.BackupId;
+import com.leafuke.minebackup.api.v2.BackupReference;
 import com.leafuke.minebackup.api.v2.BackupRequest;
 import com.leafuke.minebackup.api.v2.BackupResult;
+import com.leafuke.minebackup.api.v2.BackupView;
+import com.leafuke.minebackup.api.v2.BranchRef;
+import com.leafuke.minebackup.api.v2.LinkedOperationStatus;
+import com.leafuke.minebackup.api.v2.OperationFailure;
 import com.leafuke.minebackup.api.v2.OperationHandle;
 import com.leafuke.minebackup.api.v2.OperationPhase;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SafeAnchorCoordinatorTest {
+    private static final Instant START = Instant.parse("2026-08-19T10:00:00Z");
+    private static final UUID DOMAIN = UUID.randomUUID();
+    private static final BackupView.Branch ACTIVE =
+            new BackupView.Branch(new BranchRef(DOMAIN, "source", UUID.randomUUID()), "main");
     private static final DangerScanState SAFE = new DangerScanState(1, false);
+    private static final DangerScanState DANGER = new DangerScanState(1, true);
+
+    @TempDir
+    Path directory;
 
     @Test
-    void doesNotScheduleMaintenanceWithoutEligiblePlayersOrWhileDangerIsActive() {
-        var fixture = fixture(0, 30);
-
+    void requiresEligiblePlayersAndAFullQuietPeriodAfterAnIncident() {
+        var fixture = fixture(30);
         fixture.coordinator.tick(new DangerScanState(0, false), false, false);
-        fixture.coordinator.tick(new DangerScanState(1, true), false, false);
-
-        assertEquals(0, fixture.operations.catalogRequests);
-        assertEquals(0, fixture.operations.backupRequests.size());
-    }
-
-    @Test
-    void waitsForQuietPeriodBeforeCreatingFirstAnchor() {
-        var fixture = fixture(30, 30);
-        bootstrapWithoutAnchor(fixture);
-
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.clock.advanceSeconds(29);
-        fixture.coordinator.tick(SAFE, false, false);
-
-        assertEquals(0, fixture.operations.backupRequests.size());
-
-        fixture.clock.advanceSeconds(1);
-        fixture.coordinator.tick(SAFE, false, false);
-
-        assertEquals(1, fixture.operations.backupRequests.size());
-    }
-
-    @Test
-    void honorsRefreshIntervalFromBootstrapCatalog() {
-        var fixture = fixture(0, 30);
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.operations.completeCatalog(BackupCatalogResult.success(List.of(anchorAt(fixture.clock.instant()))));
-
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.clock.advanceSeconds(29 * 60L);
-        fixture.coordinator.tick(SAFE, false, false);
-
-        assertEquals(0, fixture.operations.backupRequests.size());
-
-        fixture.clock.advanceSeconds(60);
-        fixture.coordinator.tick(SAFE, false, false);
-
-        assertEquals(1, fixture.operations.backupRequests.size());
-    }
-
-    @Test
-    void incidentSignalRestartsQuietTimer() {
-        var fixture = fixture(30, 30);
-        bootstrapWithoutAnchor(fixture);
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.clock.advanceSeconds(29);
+        fixture.coordinator.tick(DANGER, false, false);
+        fixture.tick();
+        fixture.clock.advance(29);
         fixture.coordinator.onIncidentSignal();
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.clock.advanceSeconds(29);
-        fixture.coordinator.tick(SAFE, false, false);
+        fixture.tick();
+        fixture.clock.advance(29);
+        fixture.tick();
+        assertEquals(0, fixture.operations.catalogs.size());
 
-        assertEquals(0, fixture.operations.backupRequests.size());
-
-        fixture.clock.advanceSeconds(1);
-        fixture.coordinator.tick(SAFE, false, false);
-
-        assertEquals(1, fixture.operations.backupRequests.size());
+        fixture.clock.advance(1);
+        fixture.tick();
+        assertEquals(1, fixture.operations.catalogs.size());
+        fixture.completePrewriteCatalogs(catalog(ACTIVE));
+        assertEquals(1, fixture.operations.writes.size());
     }
 
     @Test
-    void createdAndNoChangesEachSatisfyRefreshWithoutImmediateRepeat() {
-        assertRefreshSatisfied(BackupResult.Outcome.CREATED);
-        assertRefreshSatisfied(BackupResult.Outcome.NO_CHANGES);
+    void resamplesTheCatalogAtTheNormalRefreshTimeAndKeepsARecentAnchor() {
+        var fixture = fixture(0);
+        fixture.tick();
+        fixture.operations.completeCatalog(catalog(ACTIVE, anchor("recent", START)));
+        fixture.clock.advance(29 * 60);
+        fixture.tick();
+        assertEquals(1, fixture.operations.catalogs.size());
+
+        fixture.clock.advance(60);
+        fixture.tick();
+        fixture.completePrewriteCatalogs(catalog(ACTIVE));
+        assertEquals(1, fixture.operations.writes.size());
     }
 
     @Test
-    void failedMaintenanceUsesTenSecondBackoff() {
-        var fixture = fixture(0, 30);
-        bootstrapWithoutAnchor(fixture);
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.operations.completeBackup(new BackupResult(
-                BackupResult.Outcome.FAILED, Optional.empty(), Optional.empty()));
+    void aCatalogReadDoesNotReserveTheWriteSlotOrSurviveNewDangerForMaintenance() {
+        var fixture = fixture(0);
+        fixture.tick();
+        assertEquals(WriteState.IDLE, fixture.coordinator.writeState());
+        fixture.coordinator.onIncidentSignal();
+        fixture.coordinator.tick(DANGER, true, false);
+        fixture.operations.completeCatalog(catalog(ACTIVE));
 
-        fixture.clock.advanceSeconds(9);
-        fixture.coordinator.tick(SAFE, false, false);
-        assertEquals(1, fixture.operations.backupRequests.size());
-
-        fixture.clock.advanceSeconds(1);
-        fixture.coordinator.tick(SAFE, false, false);
-        assertEquals(2, fixture.operations.backupRequests.size());
+        assertEquals(0, fixture.operations.writes.size());
     }
 
     @Test
-    void immediatelyRejectedMaintenanceUsesTenSecondBackoff() {
-        var fixture = fixture(0, 30);
-        bootstrapWithoutAnchor(fixture);
-        fixture.operations.nextPhase = OperationPhase.REJECTED;
-        fixture.coordinator.tick(SAFE, false, false);
+    void emptyNoChangesWaitsForANewQuietWindowOrTheNormalPeriod() {
+        var fixture = fixture(0);
+        fixture.startWrite();
+        fixture.operations.completeBackup(BackupResult.Outcome.NO_CHANGES, null);
+        fixture.operations.completeCatalog(catalog(ACTIVE));
 
-        fixture.clock.advanceSeconds(9);
-        fixture.coordinator.tick(SAFE, false, false);
-        assertEquals(1, fixture.operations.backupRequests.size());
+        fixture.clock.advance(29 * 60);
+        fixture.tick();
+        assertEquals(3, fixture.operations.catalogs.size());
+        assertEquals(1, fixture.operations.writes.size());
 
-        fixture.clock.advanceSeconds(1);
-        fixture.coordinator.tick(SAFE, false, false);
-        assertEquals(2, fixture.operations.backupRequests.size());
+        fixture.coordinator.onIncidentSignal();
+        fixture.tick();
+        fixture.completePrewriteCatalogs(catalog(ACTIVE));
+        assertEquals(2, fixture.operations.writes.size());
     }
 
     @Test
-    void recoveryLookupSelectsTheAnchorFromBeforeTheIncidentAndMarksMaintenanceActive() {
-        var fixture = fixture(0, 30);
-        bootstrapWithoutAnchor(fixture);
-        fixture.operations.startNextCatalog();
-        var selected = new AtomicReference<Optional<BackupEntry>>();
-        Instant incidentAt = Instant.parse("2026-08-19T10:45:00Z");
+    void noChangesWithAUsableAnchorSatisfiesTheRefreshInTheCurrentScope() {
+        var fixture = fixture(0);
+        var old = anchor("old", START.minusSeconds(3600));
+        fixture.tick();
+        fixture.completePrewriteCatalogs(catalog(ACTIVE, old));
+        fixture.operations.completeBackup(BackupResult.Outcome.NO_CHANGES, null);
+        fixture.operations.completeCatalog(catalog(ACTIVE, old));
 
-        fixture.coordinator.lookupRecovery(incidentAt, selected::set, throwable -> {
-            throw new AssertionError(throwable);
+        fixture.coordinator.onIncidentSignal();
+        fixture.tick();
+        fixture.operations.completeCatalog(catalog(ACTIVE, old));
+        assertEquals(1, fixture.operations.writes.size());
+
+        fixture.coordinator.onIncidentSignal();
+        var other = new BackupView.Branch(new BranchRef(DOMAIN, "source", UUID.randomUUID()), "other");
+        fixture.tick();
+        fixture.completePrewriteCatalogs(catalog(other, old));
+        assertEquals(2, fixture.operations.writes.size());
+    }
+
+    @Test
+    void aCreatedReceiptMustIdentifyTheAvailableAnchor() {
+        var fixture = fixture(0);
+        var old = anchor("old", START.minusSeconds(3600));
+        fixture.startWrite();
+        fixture.operations.completeBackup(BackupResult.Outcome.CREATED, "new");
+        fixture.operations.completeCatalog(catalog(ACTIVE, old));
+
+        fixture.coordinator.onIncidentSignal();
+        fixture.tick();
+        fixture.completePrewriteCatalogs(catalog(ACTIVE, old));
+        assertEquals(2, fixture.operations.writes.size());
+    }
+
+    @Test
+    void noChangesWithAnExactReceiptCannotUseADifferentOlderAnchor() {
+        var fixture = fixture(0);
+        var old = anchor("old", START.minusSeconds(3600));
+        fixture.startWrite();
+        fixture.operations.completeBackup(BackupResult.Outcome.NO_CHANGES, "other-archive");
+        fixture.operations.completeCatalog(catalog(ACTIVE, old));
+
+        fixture.coordinator.onIncidentSignal();
+        fixture.tick();
+        fixture.completePrewriteCatalogs(catalog(ACTIVE, old));
+        assertEquals(2, fixture.operations.writes.size());
+    }
+
+    @Test
+    void recoveryReadsWhileAWriteIsActiveAndChecksAnIncidentReceiptAgainstTheScope() {
+        var fixture = fixture(0);
+        fixture.startWrite();
+        var anchor = anchor("safe", START.minusSeconds(1));
+        var selected = new AtomicReference<Optional<BackupReference>>();
+        fixture.coordinator.lookupRecovery(START, Optional.empty(), selected::set, error -> {
+            throw new AssertionError(error);
+        });
+        fixture.operations.completeCatalog(catalog(ACTIVE, anchor));
+        assertEquals(WriteState.WRITING, fixture.coordinator.writeState());
+        assertEquals(Optional.of(anchor.reference()), selected.get());
+
+        fixture.coordinator.lookupRecovery(START, Optional.of(BackupId.of("unrelated")), selected::set, error -> {
+            throw new AssertionError(error);
+        });
+        fixture.operations.completeCatalog(catalog(ACTIVE, anchor));
+        assertEquals(Optional.empty(), selected.get());
+        assertEquals(WriteState.WRITING, fixture.coordinator.writeState());
+    }
+
+    @Test
+    void afterTimeoutAndReopenOnlyTheOriginalConfirmedBackendOperationCanReleaseTheRecord() {
+        var fixture = fixture(0);
+        fixture.startWrite();
+        var operation = fixture.operations.writes.getFirst().id();
+        var record = fixture.coordinator.status().record().orElseThrow();
+        fixture.clock.advance(30);
+        fixture.coordinator.tick(DANGER, false, false);
+        assertEquals(WriteState.UNCONFIRMED, fixture.coordinator.writeState());
+        assertEquals(new Observation(DOMAIN, operation), fixture.operations.observations.getFirst());
+        fixture.coordinator.close();
+
+        var nextOps = new RecordingOperations();
+        nextOps.domain = UUID.randomUUID();
+        var next = create(new JeaConfig.SafeAnchor(), fixture.clock, nextOps, directory.resolve("other/../world"));
+        assertEquals(Optional.of(record), next.status().record());
+        next.tick(DANGER, false, false);
+        assertEquals(new Observation(DOMAIN, operation), nextOps.observations.getFirst());
+
+        fixture.operations.completeBackup(BackupResult.Outcome.NO_CHANGES, null);
+        fixture.operations.observationResults.getFirst().complete(terminal(DOMAIN, operation, "source"));
+        nextOps.observationResults.getFirst().complete(terminal(nextOps.domain, operation, "source"));
+        assertEquals(WriteState.UNCONFIRMED, next.writeState());
+
+        fixture.clock.advance(10);
+        next.tick(DANGER, false, false);
+        nextOps.observationResults.getLast().complete(terminal(DOMAIN, operation, "different-source"));
+        assertEquals(WriteState.UNCONFIRMED, next.writeState());
+
+        fixture.clock.advance(10);
+        next.tick(DANGER, false, false);
+        nextOps.observationResults.getLast().complete(terminal(DOMAIN, operation, "source", true));
+        assertEquals(WriteState.UNCONFIRMED, next.writeState());
+        fixture.clock.advance(10);
+        next.tick(DANGER, false, false);
+        nextOps.observationResults.getLast().complete(terminal(DOMAIN, operation, "source"));
+        assertEquals(WriteState.IDLE, next.writeState());
+        assertEquals(0, nextOps.writes.size());
+    }
+
+    @Test
+    void manualResolutionIsSpecificToItsWorldAndRecordAndDoesNotIssueAWrite() throws Exception {
+        var fixture = fixture(0);
+        fixture.startWrite();
+        var record = fixture.coordinator.status().record().orElseThrow();
+        assertEquals(Resolution.ACTIVE, resolve(fixture.coordinator, record));
+        fixture.operations.writes.getFirst().future.complete(new BackupResult(
+                BackupResult.Outcome.FAILED, Optional.empty(), Optional.of(new OperationFailure(
+                        OperationFailure.Code.CROSS_PROCESS_STATE_UNCERTAIN, "result_unknown"))));
+        var anotherWorld = create(new JeaConfig.SafeAnchor(), fixture.clock, new RecordingOperations(),
+                directory.resolve("different-world"));
+
+        assertEquals(Resolution.NO_MATCH, resolve(anotherWorld, record));
+        assertEquals(Resolution.NO_MATCH, resolve(fixture.coordinator, UUID.randomUUID()));
+        assertEquals(Resolution.CLEARED, resolve(fixture.coordinator, record));
+        assertEquals(Resolution.NO_MATCH, resolve(fixture.coordinator, record));
+        assertEquals(WriteState.IDLE, fixture.coordinator.writeState());
+        assertEquals(1, fixture.operations.writes.size());
+        assertNull(journal(directory.resolve("world")).read());
+    }
+
+    @Test
+    void closingDropsAnOutstandingRestoreLookup() {
+        var fixture = fixture(0);
+        var selected = new AtomicReference<Optional<BackupReference>>();
+        fixture.coordinator.lookupRecovery(START, Optional.empty(), selected::set, error -> {
+            throw new AssertionError(error);
+        });
+        fixture.coordinator.close();
+        fixture.operations.completeCatalog(catalog(ACTIVE, anchor("safe", START.minusSeconds(1))));
+        assertNull(selected.get());
+    }
+
+    @Test
+    void aLateCatalogFromAnEarlierBindingDoesNotPublishItsAnchor() {
+        var fixture = fixture(0);
+        var failure = new AtomicReference<Throwable>();
+        fixture.coordinator.lookupRecovery(START, Optional.empty(), result -> {
+            throw new AssertionError("Unexpected anchor from earlier source");
+        }, failure::set);
+        fixture.coordinator.lookupRecovery(START, Optional.empty(), result -> assertTrue(result.isEmpty()), error -> {
+            throw new AssertionError(error);
         });
 
-        assertEquals(true, fixture.coordinator.maintenanceInFlight());
-        fixture.operations.completeCatalog(BackupCatalogResult.success(List.of(
-                anchorAt(Instant.parse("2026-08-19T10:30:00Z")),
-                anchorAt(Instant.parse("2026-08-19T10:50:00Z")))));
-
-        assertEquals(Optional.of(anchorAt(Instant.parse("2026-08-19T10:30:00Z"))), selected.get());
-        assertEquals(false, fixture.coordinator.maintenanceInFlight());
+        var newSource = new BackupView.Branch(new BranchRef(DOMAIN, "new-source", UUID.randomUUID()), "main");
+        fixture.operations.completeCatalog(catalog(newSource));
+        fixture.operations.catalogs.getFirst().complete(catalog(ACTIVE, anchor("safe", START.minusSeconds(1))));
+        assertTrue(failure.get() instanceof IllegalStateException);
     }
 
-    private static void assertRefreshSatisfied(BackupResult.Outcome outcome) {
-        var fixture = fixture(0, 30);
-        bootstrapWithoutAnchor(fixture);
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.operations.completeBackup(new BackupResult(outcome, Optional.empty(), Optional.empty()));
-        fixture.coordinator.tick(SAFE, false, false);
+    @Test
+    void aPreparedRecordSurvivesASubmissionInterruptedBeforeTheHandleIsReturned() throws Exception {
+        var fixture = fixture(0);
+        var world = directory.resolve("world");
+        fixture.operations.beforeCreate = () -> {
+            try {
+                var draft = journal(world).read();
+                assertEquals(DOMAIN, draft.domain());
+                assertNull(draft.operation());
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+            throw new IllegalStateException("interrupted submit");
+        };
+        fixture.tick();
+        fixture.completePrewriteCatalogs(catalog(ACTIVE));
+        assertEquals(WriteState.UNCONFIRMED, fixture.coordinator.writeState());
+        var record = fixture.coordinator.status().record().orElseThrow();
+        assertEquals(record, journal(world).read().id());
+        fixture.coordinator.close();
 
-        assertEquals(1, fixture.operations.backupRequests.size());
+        var nextOps = new RecordingOperations();
+        var next = create(new JeaConfig.SafeAnchor(), fixture.clock, nextOps, world);
+        assertEquals(Optional.of(record), next.status().record());
+        next.tick(DANGER, false, false);
+        assertTrue(nextOps.observations.isEmpty());
+        assertEquals(Resolution.CLEARED, resolve(next, record));
+        assertEquals(0, nextOps.writes.size());
     }
 
-    private static void bootstrapWithoutAnchor(Fixture fixture) {
-        fixture.coordinator.tick(SAFE, false, false);
-        fixture.operations.completeCatalog(BackupCatalogResult.success(List.of()));
+    @Test
+    void aNewIncidentCanCancelThePreparedWriteWhileBackgroundRegistrationIsPending() throws Exception {
+        var config = new JeaConfig.SafeAnchor();
+        config.quietSeconds = 0;
+        var clock = new MutableClock();
+        var operations = new RecordingOperations();
+        var io = new QueuedExecutor();
+        var journal = journal(directory.resolve("world"));
+        var coordinator = new SafeAnchorCoordinator(config, new JeaConfig.Backup(), clock, clock::nanoTime,
+                Runnable::run, operations, journal, io);
+        assertEquals(WriteState.CHECKING_RECORD, coordinator.writeState());
+        io.runNext();
+        coordinator.tick(SAFE, false, false);
+        operations.completeCatalog(catalog(ACTIVE));
+
+        assertEquals(WriteState.IDLE, coordinator.writeState());
+        coordinator.onIncidentSignal();
+        coordinator.tick(DANGER, true, false);
+        io.runNext();
+        assertNull(journal.read().operation());
+        io.runNext();
+
+        assertNull(journal.read());
+        assertEquals(0, operations.writes.size());
+        assertEquals(WriteState.IDLE, coordinator.writeState());
     }
 
-    private static Fixture fixture(int quietSeconds, int refreshMinutes) {
+    @Test
+    void rechecksTheActiveBranchAfterPreRegistrationBeforeSubmitting() throws Exception {
+        var fixture = fixture(0);
+        fixture.tick();
+        fixture.operations.completeCatalog(catalog(ACTIVE));
+        var other = new BackupView.Branch(new BranchRef(DOMAIN, "source", UUID.randomUUID()), "other");
+        fixture.operations.completeCatalog(catalog(other));
+
+        assertEquals(0, fixture.operations.writes.size());
+        assertNull(journal(directory.resolve("world")).read());
+    }
+
+    @Test
+    void aBindingChangeInvalidatesIdenticalEmptyFlatCatalogsBetweenRegistrationAndSubmission() throws Exception {
+        var config = new JeaConfig.SafeAnchor();
+        config.quietSeconds = 0;
+        var clock = new MutableClock();
+        var operations = new RecordingOperations();
+        var io = new QueuedExecutor();
+        var journal = journal(directory.resolve("world"));
+        var coordinator = new SafeAnchorCoordinator(config, new JeaConfig.Backup(), clock, clock::nanoTime,
+                Runnable::run, operations, journal, io);
+        var empty = new BackupView(BackupView.Scope.FLAT, Optional.empty(), Optional.empty(), false, "",
+                List.of(), Optional.empty());
+        io.runNext();
+        coordinator.tick(SAFE, false, false);
+        operations.completeCatalog(empty);
+
+        operations.generation = OptionalLong.of(2);
+        io.runNext();
+        operations.completeCatalog(empty);
+        io.runNext();
+
+        assertEquals(0, operations.writes.size());
+        assertNull(journal.read());
+    }
+
+    @Test
+    void anEmptyCatalogWithoutBindingGenerationCannotReserveAWrite() throws Exception {
+        var fixture = fixture(0);
+        fixture.operations.generation = OptionalLong.empty();
+        fixture.tick();
+        fixture.operations.completeCatalog(new BackupView(
+                BackupView.Scope.FLAT, Optional.empty(), Optional.empty(), false, "", List.of(), Optional.empty()));
+
+        assertEquals(1, fixture.operations.catalogs.size());
+        assertEquals(0, fixture.operations.writes.size());
+        assertNull(journal(directory.resolve("world")).read());
+    }
+
+    @Test
+    void aLateTerminalHandleCanClearTheSameUnconfirmedRecord() {
+        var fixture = fixture(0);
+        fixture.startWrite();
+        fixture.clock.advance(30);
+        fixture.coordinator.tick(DANGER, false, false);
+        assertEquals(WriteState.UNCONFIRMED, fixture.coordinator.writeState());
+
+        fixture.operations.completeBackup(BackupResult.Outcome.NO_CHANGES, null);
+        assertEquals(WriteState.IDLE, fixture.coordinator.writeState());
+        assertEquals(Optional.empty(), fixture.coordinator.status().record());
+    }
+
+    @Test
+    void lateCompletionAfterManualResolutionCannotClearTheNextWrite() {
+        var fixture = fixture(0);
+        fixture.startWrite();
+        var old = fixture.operations.writes.getFirst();
+        var oldRecord = fixture.coordinator.status().record().orElseThrow();
+        fixture.clock.advance(30);
+        fixture.coordinator.tick(DANGER, false, false);
+        assertEquals(Resolution.CLEARED, resolve(fixture.coordinator, oldRecord));
+        fixture.startWrite();
+        var newRecord = fixture.coordinator.status().record();
+
+        old.future.complete(new BackupResult(BackupResult.Outcome.NO_CHANGES, Optional.empty(), Optional.empty()));
+        fixture.operations.observationResults.getFirst().complete(terminal(DOMAIN, old.id(), "source"));
+        assertEquals(newRecord, fixture.coordinator.status().record());
+        assertEquals(WriteState.WRITING, fixture.coordinator.writeState());
+    }
+
+    private Fixture fixture(int quietSeconds) {
         var config = new JeaConfig.SafeAnchor();
         config.quietSeconds = quietSeconds;
-        config.refreshMinutes = refreshMinutes;
-        var clock = new MutableClock(Instant.parse("2026-08-19T10:00:00Z"));
+        var clock = new MutableClock();
         var operations = new RecordingOperations();
-        return new Fixture(clock, operations, new SafeAnchorCoordinator(
-                config, new JeaConfig.Backup(), clock, Runnable::run, operations));
+        return new Fixture(clock, operations, create(config, clock, operations, directory.resolve("world")));
     }
 
-    private static BackupEntry anchorAt(Instant createdAt) {
-        return new BackupEntry(
-                BackupId.of("safe-anchor"), Optional.of(createdAt), OptionalLong.empty(),
-                Optional.of(SafeAnchorProtocol.COMMENT));
+    private SafeAnchorCoordinator create(
+            JeaConfig.SafeAnchor config, MutableClock clock, RecordingOperations operations, Path world) {
+        return new SafeAnchorCoordinator(config, new JeaConfig.Backup(), clock, clock::nanoTime,
+                Runnable::run, operations, journal(world), Runnable::run);
     }
 
-    private record Fixture(
-            MutableClock clock,
-            RecordingOperations operations,
-            SafeAnchorCoordinator coordinator) {
+    @Test
+    void aWorldThatCannotBeIdentifiedCannotReserveAnAnchorWrite() {
+        var missing = new SafeAnchorJournal(directory.resolve("records"), directory.resolve("missing"));
+        var record = new SafeAnchorJournal.Pending(UUID.randomUUID(), DOMAIN, null, null);
+        assertThrows(IOException.class, () -> missing.prepare(record));
+    }
+
+    private SafeAnchorJournal journal(Path world) {
+        try {
+            return new SafeAnchorJournal(directory.resolve("records"), Files.createDirectories(world));
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+
+    private static BackupView catalog(BackupView.Branch branch, BackupView.Entry... entries) {
+        return new BackupView(BackupView.Scope.BRANCH, Optional.of(branch), Optional.of(branch), false, "rev",
+                List.of(entries), Optional.empty());
+    }
+
+    private static BackupView.Entry anchor(String id, Instant at) {
+        var ref = new BackupReference(DOMAIN, "source", BackupId.of(id));
+        var detail = new BackupDetail(ref.backupId(), Optional.of(at), Optional.of("[JEA SAFE]"), Optional.empty());
+        return new BackupView.Entry(ref, detail, true, true);
+    }
+
+    private static LinkedOperationStatus terminal(UUID domain, UUID op, String source) {
+        return terminal(domain, op, source, false);
+    }
+
+    private static LinkedOperationStatus terminal(UUID domain, UUID op, String source, boolean recoveryPending) {
+        return new LinkedOperationStatus(domain, op, Optional.of(new LinkedOperationStatus.Snapshot(
+                "backup", source, 1, "finished", Optional.of("succeeded"), Optional.empty(), recoveryPending,
+                Optional.empty(), Optional.empty())), Optional.empty());
+    }
+
+    private static Resolution resolve(SafeAnchorCoordinator coordinator, UUID record) {
+        var reply = new AtomicReference<Resolution>();
+        coordinator.resolve(record, reply::set);
+        return reply.get();
+    }
+
+    private record Fixture(MutableClock clock, RecordingOperations operations, SafeAnchorCoordinator coordinator) {
+        void tick() {
+            coordinator.tick(SAFE, false, false);
+        }
+
+        void startWrite() {
+            tick();
+            completePrewriteCatalogs(catalog(ACTIVE));
+            assertEquals(WriteState.WRITING, coordinator.writeState());
+        }
+
+        void completePrewriteCatalogs(BackupView catalog) {
+            operations.completeCatalog(catalog);
+            operations.completeCatalog(catalog);
+        }
+    }
+
+    private record Observation(UUID domain, UUID operation) {
     }
 
     private static final class RecordingOperations implements SafeAnchorCoordinator.Operations {
-        private int catalogRequests;
-        private CompletableFuture<BackupCatalogResult> catalog = new CompletableFuture<>();
-        private final List<BackupRequest> backupRequests = new ArrayList<>();
-        private TestOperationHandle backupHandle;
-        private OperationPhase nextPhase = OperationPhase.RUNNING;
+        private UUID domain = DOMAIN;
+        private OptionalLong generation = OptionalLong.of(1);
+        private final List<CompletableFuture<BackupView>> catalogs = new ArrayList<>();
+        private final List<TestHandle> writes = new ArrayList<>();
+        private final List<Observation> observations = new ArrayList<>();
+        private final List<CompletableFuture<LinkedOperationStatus>> observationResults = new ArrayList<>();
+        private Runnable beforeCreate = () -> { };
 
         @Override
-        public CompletionStage<BackupCatalogResult> listBackups() {
-            catalogRequests++;
-            return catalog;
+        public Optional<UUID> linkedDomain() {
+            return Optional.of(domain);
+        }
+
+        @Override
+        public CompletionStage<OptionalLong> bindingGeneration() {
+            return CompletableFuture.completedFuture(generation);
+        }
+
+        @Override
+        public CompletionStage<BackupView> listBackups() {
+            var future = new CompletableFuture<BackupView>();
+            catalogs.add(future);
+            return future;
         }
 
         @Override
         public OperationHandle<BackupResult> createBackup(BackupRequest request) {
-            backupRequests.add(request);
-            backupHandle = new TestOperationHandle(nextPhase);
-            return backupHandle;
+            assertEquals(Optional.of("[JEA SAFE]"), request.comment());
+            beforeCreate.run();
+            var handle = new TestHandle();
+            writes.add(handle);
+            return handle;
         }
 
-        void completeCatalog(BackupCatalogResult result) {
-            catalog.complete(result);
+        @Override
+        public CompletionStage<LinkedOperationStatus> observe(UUID domain, UUID operation) {
+            observations.add(new Observation(domain, operation));
+            var future = new CompletableFuture<LinkedOperationStatus>();
+            observationResults.add(future);
+            return future;
         }
 
-        void startNextCatalog() {
-            catalog = new CompletableFuture<>();
+        void completeCatalog(BackupView view) {
+            assertTrue(catalogs.getLast().complete(view));
         }
 
-        void completeBackup(BackupResult result) {
-            backupHandle.completion.complete(result);
+        void completeBackup(BackupResult.Outcome outcome, String archive) {
+            assertTrue(writes.getLast().future.complete(new BackupResult(
+                    outcome, Optional.ofNullable(archive).map(BackupId::of), Optional.empty())));
         }
     }
 
-    private static final class TestOperationHandle implements OperationHandle<BackupResult> {
-        private final UUID id = UUID.randomUUID();
-        private final CompletableFuture<BackupResult> completion = new CompletableFuture<>();
-        private final OperationPhase phase;
+    private static final class QueuedExecutor implements Executor {
+        private final ArrayDeque<Runnable> queue = new ArrayDeque<>();
 
-        private TestOperationHandle(OperationPhase phase) {
-            this.phase = phase;
+        @Override
+        public void execute(Runnable task) {
+            queue.addLast(task);
         }
+
+        void runNext() {
+            queue.removeFirst().run();
+        }
+    }
+
+    private static final class TestHandle implements OperationHandle<BackupResult> {
+        private final UUID id = UUID.randomUUID();
+        private final CompletableFuture<BackupResult> future = new CompletableFuture<>();
 
         @Override public UUID id() { return id; }
         @Override public String callerId() { return "just_enough_accidents.safe_anchor"; }
-        @Override public OperationPhase phase() { return phase; }
-        @Override public CompletionStage<BackupResult> completion() { return completion; }
+        @Override public OperationPhase phase() { return OperationPhase.RUNNING; }
+        @Override public CompletionStage<BackupResult> completion() { return future; }
     }
 
     private static final class MutableClock extends Clock {
-        private Instant instant;
+        private long seconds;
 
-        private MutableClock(Instant instant) {
-            this.instant = instant;
+        void advance(long amount) {
+            seconds += amount;
         }
 
-        void advanceSeconds(long seconds) {
-            instant = instant.plusSeconds(seconds);
+        long nanoTime() {
+            return TimeUnit.SECONDS.toNanos(seconds);
         }
 
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
         @Override public Clock withZone(ZoneId zone) { return this; }
-        @Override public Instant instant() { return instant; }
+        @Override public Instant instant() { return START.plusSeconds(seconds); }
     }
 }

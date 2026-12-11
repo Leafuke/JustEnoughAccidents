@@ -8,28 +8,26 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 public final class JeaRuntime {
-    private static JeaSession session;
+    private static final JeaSessions sessions = new JeaSessions();
 
     private JeaRuntime() {
     }
 
     public static void register() {
         ServerLifecycleEvents.SERVER_STARTING.register(JeaRuntime::start);
-        ServerLifecycleEvents.SERVER_STOPPING.register(JeaRuntime::stop);
-        ServerLifecycleEvents.SERVER_STOPPED.register(server -> session = null);
+        ServerLifecycleEvents.SERVER_STOPPING.register(sessions::stopping);
+        ServerLifecycleEvents.SERVER_STOPPED.register(sessions::stopped);
         ServerTickEvents.END_SERVER_TICK.register(JeaRuntime::tick);
     }
 
     public static void signalTotem(ServerPlayer player) {
-        var current = session;
+        var current = sessions.active(player.level().getServer());
         if (current != null) {
             current.signalTotem(player);
         }
     }
 
     private static void start(MinecraftServer server) {
-        stop(server);
-
         var result = JeaConfigManager.load();
         if (!result.isSuccess()) {
             JustEnoughAccidents.LOGGER.error(
@@ -40,7 +38,7 @@ public final class JeaRuntime {
 
         if (server.isDedicatedServer()) {
             JustEnoughAccidents.LOGGER.warn(
-                    "JEA 0.2.0 does not support dedicated servers; all detection and backup requests are disabled.");
+                    "This JEA build only supports integrated servers; all detection and backup requests are disabled.");
             return;
         }
 
@@ -49,19 +47,11 @@ public final class JeaRuntime {
             return;
         }
 
-        session = new JeaSession(server, result.config());
-        session.start();
-    }
-
-    private static void stop(MinecraftServer server) {
-        if (session != null) {
-            session.close();
-            session = null;
-        }
+        sessions.open(server, result.config());
     }
 
     private static void tick(MinecraftServer server) {
-        var current = session;
+        var current = sessions.active(server);
         if (current != null) {
             current.tick();
         }
