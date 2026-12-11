@@ -190,7 +190,7 @@ class SafeAnchorCoordinatorTest {
     }
 
     @Test
-    void afterTimeoutAndReopenOnlyTheOriginalConfirmedBackendOperationCanReleaseTheRecord() {
+    void afterTimeoutAndReopenOnlyTheOriginalConfirmedBackendOperationCanReleaseTheRecord() throws IOException {
         var fixture = fixture(0);
         fixture.startWrite();
         var operation = fixture.operations.writes.getFirst().id();
@@ -203,7 +203,8 @@ class SafeAnchorCoordinatorTest {
 
         var nextOps = new RecordingOperations();
         nextOps.domain = UUID.randomUUID();
-        var next = create(new JeaConfig.SafeAnchor(), fixture.clock, nextOps, directory.resolve("other/../world"));
+        var aliasBase = Files.createDirectory(directory.resolve("other"));
+        var next = create(new JeaConfig.SafeAnchor(), fixture.clock, nextOps, aliasBase.resolve("../world"));
         assertEquals(Optional.of(record), next.status().record());
         next.tick(DANGER, false, false);
         assertEquals(new Observation(DOMAIN, operation), nextOps.observations.getFirst());
